@@ -68,12 +68,12 @@ body.viewer #bNew{display:inline-block!important}
 <details>
 <summary>كيف أستخدمها؟ (اضغطي للفتح)</summary>
 <ol class="small">
-<li>ثبّتي الجوال فوق اللوح والكاميرا تنظر للأسفل مباشرة (ارتفاع 35–50 سم)، وتأكدي أن اللوح كله ظاهر والإضاءة ثابتة بدون ظلال قوية.</li>
-<li>اضغطي «تشغيل الكاميرا».</li>
-<li>اضغطي على <b>أربع زوايا اللوح</b> بالترتيب: زاوية a1 (يسار الأبيض)، ثم h1، ثم h8، ثم a8. تقدرين تسحبين أي نقطة لتعديلها.</li>
-<li>رتّبي القطع في وضع البداية واضغطي «ابدأ المباراة».</li>
-<li>العبي بشكل عادي. انتظري لحظة بعد كل نقلة وأبعدي يدك عن اللوح. تظهر النقلة على اللوحة الرقمية، وإذا رفعتِ قطعة تظهر مربعات حركتها المسموحة.</li>
-<li>إذا أخطأ البرنامج: «تصحيح يدوي» ثم اضغطي القطعة ثم المربع الهدف، أو «تراجع».</li>
+<li>ثبّتي الجوال فوق اللوح والكاميرا تنظر للأسفل (ارتفاع 35–50 سم) بحيث يظهر <b>اللوح كله مع جزء من الطاولة حوله</b>. الإضاءة ثابتة بدون ظلال قوية.</li>
+<li>رتّبي القطع في وضع البداية (الأبيض ناحية الكاميرا السفلية أو أي جهة).</li>
+<li>اضغطي «تشغيل الكاميرا». يكتشف البرنامج اللوح بنفسه ويرسم شبكة زرقاء على المربعات، وهو يتتبّعه أثناء اللعب فلا تضرّه اهتزازات خفيفة.</li>
+<li>عندما تنطبق الشبكة على المربعات اضغطي «ابدأ المباراة».</li>
+<li>العبي عادي. انتظري لحظة بعد كل نقلة وأبعدي يدك. تظهر النقلة، وإذا رفعتِ قطعة تظهر مربعاتها المسموحة.</li>
+<li>إذا فشل الاكتشاف التلقائي: «تحديد الزوايا يدوياً». وإذا أخطأ البرنامج في نقلة: «تصحيح يدوي» أو «تراجع».</li>
 </ol>
 </details>
 
@@ -82,7 +82,7 @@ body.viewer #bNew{display:inline-block!important}
   <video id="vid" playsinline muted></video>
   <div class="row">
     <button id="bCam" class="primary">تشغيل الكاميرا</button>
-    <button id="bCorners" disabled>إعادة تحديد الزوايا</button>
+    <button id="bCorners" disabled>تحديد الزوايا يدوياً</button>
     <button id="bStart" disabled>ابدأ المباراة</button>
   </div>
   <label class="s">الحساسية <input id="sens" type="range" min="8" max="60" value="20"><span id="sensv">20</span></label>
@@ -252,7 +252,7 @@ function boardHomography(corners) {
 
 /* ---------- ميزات كل مربع: متوسط RGB + تشتت السطوع ---------- */
 function extractFeatures(img, H, rad, grid) {
-  rad = rad || 0.26; grid = grid || 5;
+  rad = rad || 0.15; grid = grid || 5;
   const { data, width, height } = img;
   const F = new Float32Array(64 * 4);
   for (let i = 0; i < 64; i++) {
@@ -390,6 +390,284 @@ if (typeof module !== 'undefined') {
   module.exports = { sqName, sqIndex, solveHomography, applyH, invertH, boardHomography, extractFeatures, featDist, normalizeTo, expectedSquares, Tracker };
 }
 
+'use strict';
+/* (اللوح بإطار أسود على طاولة فاتحة — غير ذلك استعملي تحديد الزوايا يدوياً)
+   اكتشاف اللوح تلقائياً + تتبّعه مع اهتزاز الكاميرا (بدون OpenCV)
+   الفكرة: اللوح (إطار أسود + مربعات رمادية/سوداء + قطع) "قليل التشبّع لونياً"،
+   بينما الطاولة الخشبية واليد برتقالية مشبّعة. نأخذ أكبر كتلة قليلة التشبّع ونستخرج رباعيّها. */
+const _h = { solveHomography, applyH, invertH, boardHomography };
+
+const UNIT = [[0, 0], [1, 0], [1, 1], [0, 1]];
+
+function downscale(img, W) {
+  const sc = Math.min(1, W / img.width);
+  const w = Math.max(1, Math.round(img.width * sc)), h = Math.max(1, Math.round(img.height * sc));
+  const out = new Uint8ClampedArray(w * h * 4);
+  const bx = img.width / w, by = img.height / h, src = img.data, sw = img.width;
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    let r = 0, g = 0, b = 0;
+    for (let j = 0; j < 3; j++) for (let i = 0; i < 3; i++) {
+      const px = Math.min(img.width - 1, Math.floor((x + (i + 0.5) / 3) * bx));
+      const py = Math.min(img.height - 1, Math.floor((y + (j + 0.5) / 3) * by));
+      const k = (py * sw + px) * 4; r += src[k]; g += src[k + 1]; b += src[k + 2];
+    }
+    const o = (y * w + x) * 4; out[o] = r / 9; out[o + 1] = g / 9; out[o + 2] = b / 9; out[o + 3] = 255;
+  }
+  return { data: out, width: w, height: h, scale: w / img.width };
+}
+
+function hullOf(pts) {
+  pts = pts.slice().sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const cross = (o, a, b) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+  const lo = [], up = [];
+  for (const p of pts) { while (lo.length >= 2 && cross(lo[lo.length - 2], lo[lo.length - 1], p) <= 0) lo.pop(); lo.push(p); }
+  for (let i = pts.length - 1; i >= 0; i--) { const p = pts[i]; while (up.length >= 2 && cross(up[up.length - 2], up[up.length - 1], p) <= 0) up.pop(); up.push(p); }
+  lo.pop(); up.pop(); return lo.concat(up);
+}
+function reduceTo(P, n) {
+  P = P.slice();
+  while (P.length > n) {
+    let best = -1, bestA = Infinity;
+    for (let i = 0; i < P.length; i++) {
+      const a = P[(i + P.length - 1) % P.length], b = P[i], c = P[(i + 1) % P.length];
+      const area = Math.abs((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])) / 2;
+      if (area < bestA) { bestA = area; best = i; }
+    }
+    P.splice(best, 1);
+  }
+  return P;
+}
+function orderQuad(q) { // TL, TR, BR, BL (اتجاه عقارب الساعة بدءاً من أقرب نقطة للزاوية العليا اليسرى)
+  const cx = q.reduce((s, p) => s + p[0], 0) / 4, cy = q.reduce((s, p) => s + p[1], 0) / 4;
+  const s = q.slice().sort((a, b) => Math.atan2(a[1] - cy, a[0] - cx) - Math.atan2(b[1] - cy, b[0] - cx));
+  let k = 0, m = Infinity; s.forEach((p, i) => { if (p[0] + p[1] < m) { m = p[0] + p[1]; k = i; } });
+  return [s[k], s[(k + 1) % 4], s[(k + 2) % 4], s[(k + 3) % 4]];
+}
+function quadArea(q) { let a = 0; for (let i = 0; i < 4; i++) { const p = q[i], r = q[(i + 1) % 4]; a += p[0] * r[1] - r[0] * p[1]; } return Math.abs(a) / 2; }
+function quadOK(q, w, h) {
+  const A = quadArea(q); if (A < 0.06 * w * h) return false;
+  const e = []; for (let i = 0; i < 4; i++) e.push(Math.hypot(q[i][0] - q[(i + 1) % 4][0], q[i][1] - q[(i + 1) % 4][1]));
+  if (Math.min(...e) / Math.max(...e) < 0.45) return false;
+  // محدّب
+  let sgn = 0;
+  for (let i = 0; i < 4; i++) { const a = q[i], b = q[(i + 1) % 4], c = q[(i + 2) % 4]; const z = (b[0] - a[0]) * (c[1] - b[1]) - (b[1] - a[1]) * (c[0] - b[0]); const s = z > 0 ? 1 : -1; if (sgn && s !== sgn) return false; sgn = s; }
+  return true;
+}
+
+/* رباعي اللوح الخارجي على صورة مصغّرة d */
+function detectOuterQuad(d) {
+  const { data, width: w, height: h } = d, n = w * h;
+  const m = new Uint8Array(n);
+  // الطاولة دافئة (أحمر > أزرق) واللوح محايد/بارد: نحسب "الدفء" ونفصل بينهما بعتبة أوتسو
+  const warm = new Float32Array(n), hist = new Float32Array(64); let tot = 0;
+  for (let i = 0; i < n; i++) {
+    const r = data[i * 4], g = data[i * 4 + 1], b = data[i * 4 + 2], mx = Math.max(r, g, b);
+    if (mx < 77) { warm[i] = -2; continue; }                 // داكن جداً: لوح
+    const wv = (r - b) / mx; warm[i] = wv;
+    const bin = Math.max(0, Math.min(63, Math.floor((wv + 0.5) / 1.5 * 64))); hist[bin]++; tot++;
+  }
+  let thr = 0.2;
+  if (tot > 100) {
+    let sumAll = 0; for (let k = 0; k < 64; k++) sumAll += k * hist[k];
+    let wB = 0, sumB = 0, bestVar = -1, bestK = 0;
+    for (let k = 0; k < 64; k++) { wB += hist[k]; if (!wB) continue; const wF = tot - wB; if (!wF) break; sumB += k * hist[k]; const mB = sumB / wB, mF = (sumAll - sumB) / wF; const v = wB * wF * (mB - mF) * (mB - mF); if (v > bestVar) { bestVar = v; bestK = k; } }
+    thr = (bestK + 1) / 64 * 1.5 - 0.5;
+  }
+  thr = Math.max(0.12, Math.min(0.35, thr));
+  for (let i = 0; i < n; i++) m[i] = (warm[i] > thr) ? 0 : 1;
+  { // تآكل 3x3 لقطع الجسور الرفيعة (خشب داكن، ملابس)
+    const e = new Uint8Array(n);
+    for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) {
+      const p = y * w + x;
+      e[p] = (m[p] && m[p - 1] && m[p + 1] && m[p - w] && m[p + w] && m[p - w - 1] && m[p - w + 1] && m[p + w - 1] && m[p + w + 1]) ? 1 : 0;
+    }
+    m.set(e);
+  }
+  const lab = new Int32Array(n); let best = 0, bestArea = 0, id = 0;
+  const stack = new Int32Array(n);
+  for (let i = 0; i < n; i++) {
+    if (!m[i] || lab[i]) continue;
+    id++; let sp = 0, area = 0; stack[sp++] = i; lab[i] = id;
+    while (sp) {
+      const p = stack[--sp]; area++;
+      const x = p % w, y = (p / w) | 0;
+      if (x > 0 && m[p - 1] && !lab[p - 1]) { lab[p - 1] = id; stack[sp++] = p - 1; }
+      if (x < w - 1 && m[p + 1] && !lab[p + 1]) { lab[p + 1] = id; stack[sp++] = p + 1; }
+      if (y > 0 && m[p - w] && !lab[p - w]) { lab[p - w] = id; stack[sp++] = p - w; }
+      if (y < h - 1 && m[p + w] && !lab[p + w]) { lab[p + w] = id; stack[sp++] = p + w; }
+    }
+    if (area > bestArea) { bestArea = area; best = id; }
+  }
+  if (!best || bestArea < 0.06 * n) return null;
+  const pts = [];
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const p = y * w + x; if (lab[p] !== best) continue;
+    if (x === 0 || y === 0 || x === w - 1 || y === h - 1 || lab[p - 1] !== best || lab[p + 1] !== best || lab[p - w] !== best || lab[p + w] !== best) pts.push([x, y]);
+  }
+  let hull = hullOf(pts);
+  if (hull.length < 4) return null;
+  if (hull.length > 160) { const step = hull.length / 160; hull = Array.from({ length: 160 }, (_, i) => hull[Math.floor(i * step)]); }
+  const q = orderQuad(reduceTo(hull, 4));
+  return quadOK(q, w, h) ? q : null;
+}
+
+/* ---------- تقييمات على الصورة المصغّرة ---------- */
+function lumAt(d, x, y) {
+  const px = Math.round(x), py = Math.round(y);
+  if (px < 0 || py < 0 || px >= d.width || py >= d.height) return null;
+  const k = (py * d.width + px) * 4; return 0.299 * d.data[k] + 0.587 * d.data[k + 1] + 0.114 * d.data[k + 2];
+}
+function squareLum(d, H, f, r, rad, grid) {
+  let s = 0, c = 0;
+  for (let gy = 0; gy < grid; gy++) for (let gx = 0; gx < grid; gx++) {
+    const u = f + 0.5 + ((gx / (grid - 1)) * 2 - 1) * rad, v = r + 0.5 + ((gy / (grid - 1)) * 2 - 1) * rad;
+    const p = _h.applyH(H, u, v), L = lumAt(d, p[0], p[1]); if (L !== null) { s += L; c++; }
+  }
+  return c ? s / c : 0;
+}
+function whiteScore(d, H) { // سطوع صفّي 1-2 مقابل 7-8
+  let a = 0, b = 0;
+  for (let f = 0; f < 8; f++) { a += squareLum(d, H, f, 0, 0.2, 3) + squareLum(d, H, f, 1, 0.2, 3); b += squareLum(d, H, f, 6, 0.2, 3) + squareLum(d, H, f, 7, 0.2, 3); }
+  return (a - b) / 16;
+}
+function checkerScore(d, H) { // تباين الرقعة على الصفوف الفارغة 3..6 (a1 داكن)
+  const L = [], sg = []; let mean = 0;
+  for (let r = 2; r < 6; r++) for (let f = 0; f < 8; f++) { const l = squareLum(d, H, f, r, 0.46, 7); L.push(l); sg.push((f + r) % 2 === 0 ? -1 : 1); mean += l; }
+  mean /= L.length; let s = 0; for (let i = 0; i < L.length; i++) s += sg[i] * (L[i] - mean);
+  return s / L.length;
+}
+function refineCorners(d, corners) {
+  let c = corners.map(p => p.slice()), best = checkerScore(d, _h.boardHomography(c));
+  const size = Math.hypot(c[2][0] - c[0][0], c[2][1] - c[0][1]);
+  for (let step = size * 0.03; step > size * 0.002; step *= 0.5) {
+    let improved = true, guard = 0;
+    while (improved && guard++ < 12) {
+      improved = false;
+      for (let i = 0; i < 4; i++) for (let ax = 0; ax < 2; ax++) for (const sgn of [-1, 1]) {
+        const t = c.map(p => p.slice()); t[i][ax] += sgn * step;
+        const s = checkerScore(d, _h.boardHomography(t));
+        if (s > best + 1e-6) { best = s; c = t; improved = true; }
+      }
+    }
+  }
+  return { corners: c, score: best };
+}
+
+/* ---------- الاكتشاف الأول (القطع في وضع البداية) ---------- */
+function initBoard(img) {
+  const d = downscale(img, 320);
+  const q = detectOuterQuad(d);
+  if (!q) return { ok: false, reason: 'لم أجد اللوح في الصورة. اجعلي اللوح كله ظاهراً وحوله جزء من الطاولة، وتأكدي أن لونه يختلف عن الطاولة.' };
+  const Ho = _h.solveHomography(UNIT, q);
+  const ins = 0.033;
+  const inner = [[ins, ins], [1 - ins, ins], [1 - ins, 1 - ins], [ins, 1 - ins]];
+  let best = null;
+  for (let rot = 0; rot < 4; rot++) {
+    const pu = [0, 1, 2, 3].map(k => inner[(rot + 3 * k) % 4]);
+    const corners = pu.map(p => _h.applyH(Ho, p[0], p[1]));
+    const s = whiteScore(d, _h.boardHomography(corners));
+    if (!best || s > best.s) best = { rot, s, corners };
+  }
+  if (best.s < 35) return { ok: false, reason: 'لا أميّز القطع البيضاء من السوداء. رتّبي القطع في وضع البداية وحسّني الإضاءة.', score: best.s };
+  const ref = refineCorners(d, best.corners);
+  const Hi = _h.invertH(Ho);
+  const pu = ref.corners.map(p => _h.applyH(Hi, p[0], p[1]));
+  const cornersFull = ref.corners.map(p => [p[0] / d.scale, p[1] / d.scale]);
+  const st = { q, pu, scale: d.scale, whiteScore: best.s, checker: ref.score, W: d.width };
+  setRef(st, img, cornersFull);
+  return { ok: true, st, corners: cornersFull };
+}
+
+/* ---------- التتبّع المستمر (اهتزاز الكاميرا): محاذاة صورة بصورة (Lucas-Kanade تآلفي) ---------- */
+const TW = 200;
+function grayOf(img, W) {
+  const d = downscale(img, W), g = new Float32Array(d.width * d.height);
+  for (let k = 0, n = g.length; k < n; k++) g[k] = 0.299 * d.data[4 * k] + 0.587 * d.data[4 * k + 1] + 0.114 * d.data[4 * k + 2];
+  return { g, w: d.width, h: d.height, scale: d.scale };
+}
+function halve(G) {
+  const w = G.w >> 1, h = G.h >> 1, g = new Float32Array(w * h);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) g[y * w + x] = (G.g[2 * y * G.w + 2 * x] + G.g[2 * y * G.w + 2 * x + 1] + G.g[(2 * y + 1) * G.w + 2 * x] + G.g[(2 * y + 1) * G.w + 2 * x + 1]) / 4;
+  return { g, w, h };
+}
+function samp(G, x, y) {
+  if (x < 0 || y < 0 || x > G.w - 1.001 || y > G.h - 1.001) return NaN;
+  const x0 = x | 0, y0 = y | 0, fx = x - x0, fy = y - y0, k = y0 * G.w + x0, g = G.g;
+  return (g[k] * (1 - fx) + g[k + 1] * fx) * (1 - fy) + (g[k + G.w] * (1 - fx) + g[k + G.w + 1] * fx) * fy;
+}
+function inPoly(q, x, y) {
+  let c = false;
+  for (let i = 0, j = 3; i < 4; j = i++) if ((q[i][1] > y) !== (q[j][1] > y) && x < (q[j][0] - q[i][0]) * (y - q[i][1]) / (q[j][1] - q[i][1]) + q[i][0]) c = !c;
+  return c;
+}
+function growQuad(q, f) {
+  const cx = (q[0][0] + q[1][0] + q[2][0] + q[3][0]) / 4, cy = (q[0][1] + q[1][1] + q[2][1] + q[3][1]) / 4;
+  return q.map(p => [cx + (p[0] - cx) * f, cy + (p[1] - cy) * f]);
+}
+function solveN(A, b, n) {
+  const M = []; for (let i = 0; i < n; i++) { M.push([]); for (let j = 0; j < n; j++) M[i].push(A[i * n + j]); M[i].push(b[i]); }
+  for (let i = 0; i < n; i++) {
+    let pv = i; for (let r = i + 1; r < n; r++) if (Math.abs(M[r][i]) > Math.abs(M[pv][i])) pv = r;
+    if (Math.abs(M[pv][i]) < 1e-12) return null;
+    [M[i], M[pv]] = [M[pv], M[i]];
+    for (let r = i + 1; r < n; r++) { const f = M[r][i] / M[i][i]; for (let c = i; c <= n; c++) M[r][c] -= f * M[i][c]; }
+  }
+  const x = new Array(n).fill(0);
+  for (let i = n - 1; i >= 0; i--) { let t = M[i][n]; for (let j = i + 1; j < n; j++) t -= M[i][j] * x[j]; x[i] = t / M[i][i]; }
+  return x;
+}
+// يجد p بحيث cur(W(x;p)) ≈ ref(x) على نقاط داخل مضلّع اللوح، مع أوزان تتجاهل القطع المتحركة واليد
+function lkLevel(ref, cur, pts, p, iters) {
+  let inl = 0;
+  for (let it = 0; it < iters; it++) {
+    const A = new Float64Array(36), b = new Float64Array(6); let n = 0, ok = 0;
+    for (let k = 0; k < pts.length; k += 2) {
+      const x = pts[k], y = pts[k + 1];
+      const wx = (1 + p[0]) * x + p[1] * y + p[2], wy = p[3] * x + (1 + p[4]) * y + p[5];
+      const v = samp(cur, wx, wy); if (v !== v) continue;
+      const gx = (samp(cur, wx + 1, wy) - samp(cur, wx - 1, wy)) / 2, gy = (samp(cur, wx, wy + 1) - samp(cur, wx, wy - 1)) / 2;
+      if (gx !== gx || gy !== gy) continue;
+      const e = v - samp(ref, x, y); if (e !== e) continue;
+      n++; if (Math.abs(e) < 25) ok++;
+      const w = 1 / (1 + (e / 18) * (e / 18));
+      const J = [gx * x, gx * y, gx, gy * x, gy * y, gy];
+      for (let a = 0; a < 6; a++) { b[a] -= w * J[a] * e; for (let c = 0; c < 6; c++) A[a * 6 + c] += w * J[a] * J[c]; }
+    }
+    if (n < 50) return { ok: false };
+    inl = ok / n;
+    for (let a = 0; a < 6; a++) A[a * 6 + a] += 1e-6;
+    const dp = solveN(A, b, 6); if (!dp) return { ok: false };
+    for (let a = 0; a < 6; a++) p[a] += dp[a];
+    let m = 0; for (let a = 0; a < 6; a++) m = Math.max(m, Math.abs(dp[a]) * (a % 3 === 2 ? 1 : 100));
+    if (m < 0.02) break;
+  }
+  return { ok: true, inl };
+}
+function setRef(st, img, cornersFull) {
+  const G = grayOf(img, TW); st.ref = G; st.ref2 = halve(G); st.sc = G.scale;
+  st.cr = cornersFull.map(p => [p[0] * G.scale, p[1] * G.scale]);
+  const poly = growQuad(st.cr, 1.12), pts = [], pts2 = [];
+  for (let y = 2; y < G.h - 2; y++) for (let x = 2; x < G.w - 2; x++) if (inPoly(poly, x, y)) { pts.push(x, y); if (x % 2 === 0 && y % 2 === 0) pts2.push(x / 2, y / 2); }
+  st.pts = pts; st.pts2 = pts2; st.p = [0, 0, 0, 0, 0, 0];
+}
+function trackBoard(st, img) {
+  if (!st.ref) return null;
+  const cur = grayOf(img, TW), cur2 = halve(cur);
+  const p = st.p.slice();
+  const p2 = [p[0], p[1], p[2] / 2, p[3], p[4], p[5] / 2];
+  const r1 = lkLevel(st.ref2, cur2, st.pts2, p2, 12); if (!r1.ok) return null;
+  const pf = [p2[0], p2[1], p2[2] * 2, p2[3], p2[4], p2[5] * 2];
+  const r2 = lkLevel(st.ref, cur, st.pts, pf, 8); if (!r2.ok) return null;
+  const L = Math.hypot(st.cr[2][0] - st.cr[0][0], st.cr[2][1] - st.cr[0][1]);
+  if (r2.inl < 0.5 || Math.abs(pf[2]) > 0.3 * L || Math.abs(pf[5]) > 0.3 * L) return null;
+  st.p = pf; st.inl = r2.inl;
+  return st.cr.map(c => [((1 + pf[0]) * c[0] + pf[1] * c[1] + pf[2]) / st.sc, (pf[3] * c[0] + (1 + pf[4]) * c[1] + pf[5]) / st.sc]);
+}
+// عند السكون نأخذ صورة مرجعية جديدة (القطع تغيّرت) مع الزوايا الحالية
+function refreshRef(st, img, cornersFull) { setRef(st, img, cornersFull); }
+
+if (typeof module !== 'undefined') module.exports = { refreshRef, downscale, detectOuterQuad, initBoard, trackBoard, whiteScore, checkerScore, refineCorners };
+
 </script>
 <script>
 (function(){
@@ -400,6 +678,8 @@ const qs = new URLSearchParams(location.search);
 const cv = $('cv'), ctx = cv.getContext('2d', { willReadFrequently: true }), vid = $('vid');
 let role = 'camera';
 let stream = null, corners = [], H = null, dragIdx = -1, timer = null, lastF = null;
+let idleImg = null, pendC = null, lastState = '';
+let autoMode = true, auto = null, trackLost = 0, tickN = 0;
 let flipped = false, manual = false, selected = null, liftSq = null, lastMove = null, lastN = null;
 let statusText = '', statusCls = '';
 const tracker = new Tracker(Chess, { T: 20 });
@@ -486,7 +766,8 @@ function doUndo() {
   setStatus('تراجعتُ عن ' + m.san + '. أرجعي القطعة على اللوح الحقيقي ثم ثبّتي اللوح لحظة.', 'warn');
 }
 function startGame() {
-  if (!H || !lastF) { setStatus('الكاميرا لم تُجهَّز بعد: حدّدي زوايا اللوح على جهاز الكاميرا أولاً.', 'warn'); return; }
+  if (!stream) { setStatus('شغّلي الكاميرا أولاً على جهاز الكاميرا.', 'warn'); return; }
+  if (!H || !lastF) { setStatus(autoMode ? 'لم أكتشف اللوح بعد. رتّبي القطع في وضع البداية وثبّتي الجوال بحيث يظهر اللوح كله مع جزء من الطاولة.' : 'حدّدي زوايا اللوح أولاً.', 'warn'); return; }
   tracker.chess = new Chess(); tracker.setBaseline(lastF); lastMove = null; liftSq = null; selected = null; lastSig = ''; lastSan = '';
   render(); setStatus('بدأت المباراة — دور الأبيض. حرّكي قطعة.', 'ok');
 }
@@ -503,9 +784,11 @@ async function startCam() {
   cv.width = Math.round(vid.videoWidth * sc); cv.height = Math.round(vid.videoHeight * sc);
   $('bCam').disabled = true; $('bCorners').disabled = false;
   try { if (navigator.wakeLock) navigator.wakeLock.request('screen').catch(() => {}); } catch (e) {}
-  const saved = loadCorners();
-  if (saved) { corners = saved; H = boardHomography(corners); $('bStart').disabled = false; setStatus('استعدتُ زوايا اللوح المحفوظة. رتّبي القطع واضغطي «ابدأ المباراة» (أو أعيدي تحديد الزوايا).', 'warn'); }
+  const saved = autoMode ? null : loadCorners();
+  if (autoMode) setStatus('أبحث عن اللوح… رتّبي القطع في وضع البداية وثبّتي الجوال فوقه.', 'warn');
+  else if (saved) { corners = saved; H = boardHomography(corners); $('bStart').disabled = false; setStatus('استعدتُ زوايا اللوح المحفوظة. رتّبي القطع واضغطي «ابدأ المباراة» (أو أعيدي تحديد الزوايا).', 'warn'); }
   else setStatus('اضغطي على زاوية a1 من اللوح (يسار الأبيض).', 'warn');
+  if (autoMode) $('bStart').disabled = true;
   clearInterval(timer); timer = setInterval(tick, 200);
 }
 function saveCorners() { try { localStorage.setItem('scb_corners', JSON.stringify(corners.map(c => [c[0] / cv.width, c[1] / cv.height]))); } catch (e) {} }
@@ -519,7 +802,7 @@ function resetCorners() {
 }
 function canvasPt(ev) { const r = cv.getBoundingClientRect(); return [(ev.clientX - r.left) * cv.width / r.width, (ev.clientY - r.top) * cv.height / r.height]; }
 cv.addEventListener('pointerdown', ev => {
-  if (!stream) return;
+  if (!stream || autoMode) return;
   const p = canvasPt(ev);
   const near = corners.findIndex(c => Math.hypot(c[0] - p[0], c[1] - p[1]) < 28 * cv.width / cv.getBoundingClientRect().width);
   if (near >= 0) { dragIdx = near; cv.setPointerCapture(ev.pointerId); return; }
@@ -532,13 +815,33 @@ cv.addEventListener('pointerdown', ev => {
 cv.addEventListener('pointermove', ev => { if (dragIdx >= 0) { corners[dragIdx] = canvasPt(ev); if (corners.length === 4) H = boardHomography(corners); } });
 cv.addEventListener('pointerup', () => { if (dragIdx >= 0) { dragIdx = -1; if (corners.length === 4) { saveCorners(); tracker.rebase = !!tracker.base; } } });
 
+function previewMsg(t, cls) { if (statusText !== t) setStatus(t, cls); }
 function tick() {
   if (!vid.videoWidth) return;
   ctx.drawImage(vid, 0, 0, cv.width, cv.height);
+  tickN++;
+  let img = null;
+  const running = !!tracker.base;
+  if (autoMode && dragIdx < 0) {
+    if (running) {
+      if (auto) {
+        img = ctx.getImageData(0, 0, cv.width, cv.height);
+        const c = trackBoard(auto, img);
+        if (c) { corners = c; H = boardHomography(c); trackLost = 0; }
+        else if (++trackLost === 30) setStatus('فقدتُ تتبّع اللوح (حركة كبيرة أو شيء يغطيه). أعيدي الجوال لمكانه وأبعدي اليد.', 'bad');
+        if (lastState === 'idle' && c && auto.inl > 0.9 && tickN % 20 === 0) refreshRef(auto, img, corners);
+      }
+    } else if (tickN % 5 === 1) {
+      img = ctx.getImageData(0, 0, cv.width, cv.height);
+      const r = initBoard(img);
+      if (r.ok) { auto = r.st; corners = r.corners; H = boardHomography(corners); $('bStart').disabled = false; previewMsg('اكتشفتُ اللوح ✓ تأكدي أن الشبكة الزرقاء تنطبق على المربعات، ثم اضغطي «ابدأ المباراة».', 'ok'); }
+      else { auto = null; H = null; corners = []; $('bStart').disabled = true; previewMsg(r.reason, 'warn'); }
+    }
+  }
   if (H && dragIdx < 0) {
-    const img = ctx.getImageData(0, 0, cv.width, cv.height);
+    if (!img) img = ctx.getImageData(0, 0, cv.width, cv.height);
     lastF = extractFeatures(img, H);
-    if (tracker.base) { const res = tracker.feed(lastF); lastN = tracker.n; handle(res); }
+    if (tracker.base) { const res = tracker.feed(lastF); lastState = res.state; lastN = tracker.n; handle(res); }
   }
   drawOverlay();
 }
@@ -681,7 +984,11 @@ function sendCmd(c) { if (vconn && vconn.open) vconn.send(c); else setStatusLoca
 
 /* ---------- الأزرار ---------- */
 $('bCam').onclick = startCam;
-$('bCorners').onclick = resetCorners;
+$('bCorners').onclick = () => {
+  autoMode = !autoMode; tracker.base = null; auto = null; H = null; corners = []; lastN = null; $('bStart').disabled = true;
+  if (autoMode) { $('bCorners').textContent = 'تحديد الزوايا يدوياً'; setStatus('رجعتُ للاكتشاف التلقائي — أبحث عن اللوح…', 'warn'); }
+  else { $('bCorners').textContent = 'رجوع للاكتشاف التلقائي'; resetCorners(); }
+};
 $('bStart').onclick = startGame;
 $('bNew').onclick = () => { if (role === 'viewer') sendCmd({ cmd: 'start' }); else startGame(); };
 $('bUndo').onclick = () => { if (role === 'viewer') sendCmd({ cmd: 'undo' }); else doUndo(); };
@@ -695,6 +1002,7 @@ $('bViewer').onclick = () => { const c = $('codeIn').value.trim().toLowerCase();
 try { const last = localStorage.getItem('scb_last_view'); if (last) $('codeIn').value = last; } catch (e) {}
 render();
 if (qs.get('v')) startViewer(qs.get('v').toLowerCase());
+window.__dbg = () => ({st:lastState, n:tracker.n?Array.from(tracker.n).filter(x=>x>0).length:-1, C:corners.map(c=>c.map(v=>Math.round(v*10)/10)), pend:!!pendC});
 })();
 
 </script>
